@@ -5,7 +5,7 @@ import trimesh
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
 
-from core import moldbox, moldshell
+from core import moldbox, moldmono, moldshell
 
 from .appsettings import app_settings
 
@@ -40,9 +40,10 @@ class MoldPanel(QWidget):
         g = QGroupBox("Stampo in silicone")
         v = QVBoxLayout(g)
         self.kind = QComboBox()
-        self.kind.addItems(["Guscio sagomato sul modello", "Scatola rettangolare"])
+        self.kind.addItems(["Guscio sagomato sul modello", "Scatola rettangolare", "Scatola monovalve (modello incassato)"])
         self.kind.setToolTip("Il guscio segue la forma del modello (meno silicone, si divide in due metà); "
-                             "la scatola è un parallelepipedo attorno al modello (più semplice)")
+                             "la scatola è un parallelepipedo attorno al modello (più semplice); la monovalve è un blocco con la sagoma di metà modello "
+                             "incassata, tagliata senza sottosquadri")
         v.addWidget(self.kind)
         self.txt = QLabel("")
         self.txt.setWordWrap(True)
@@ -64,6 +65,32 @@ class MoldPanel(QWidget):
         self.axis.addItems(["X", "Y"])
         self.axis.setToolTip("Il guscio si divide in due con un piano per il centro del modello, perpendicolare a questo asse")
         self.spout = _spin(6, 80, 14, 1, tip="Diametro del foro di colata, sul punto più alto della cavità")
+        self.m_level = _spin(0, 100, 0, 5, 0, " %", tip="Altezza del taglio in % dell'altezza del modello, misurata dall'alto (0 = automatico: dove il modello "
+                                                         "è più largo, così la parte incassata non ha sottosquadri)")
+        self.m_level.setSpecialValueText("Auto")
+        self.m_margin = _spin(3, 60, 10, 1, tip="Spessore delle pareti del blocco attorno alla sagoma")
+        self.m_floor = _spin(2, 40, 6, 1, tip="Spessore del blocco sotto il punto più profondo della sagoma")
+        self.m_contour = QCheckBox("Blocco sagomato (risparmia silicone)")
+        self.m_contour.setChecked(True)
+        self.m_contour.setToolTip("Le pareti seguono il contorno del modello invece di formare un rettangolo: meno silicone da colare")
+        self.m_smooth = _spin(0, 30, 6, 1, tip="Contorno sagomato: riempie rientranze più strette del doppio di questo valore, per un "
+                                                "contorno più semplice")
+        self.m_inverse = QCheckBox("Inverso (cavità in cui colare direttamente)")
+        self.m_inverse.setToolTip("Spento (default): stampi il positivo, cioè il pezzo estruso senza sottosquadri dentro una scatola aperta; "
+                                  "la gomma siliconica si cola attorno e prende la sua forma. Acceso: stampi il negativo (blocco con la "
+                                  "cavità del pezzo) in cui colare direttamente il materiale finale")
+        self.m_wall = _spin(1, 12, 3, 0.5, tip="Spessore delle pareti stampate della scatola (modo positivo)")
+        self.m_top = _spin(2, 60, 8, 1, tip="Silicone sopra il pezzo (modo positivo)")
+        f.addRow(self.m_inverse)
+        self.rows["m_inverse"] = (None, self.m_inverse, ("mono",))
+        row("m_wall", "Parete scatola", self.m_wall, ("mono",))
+        row("m_top", "Silicone sopra", self.m_top, ("mono",))
+        f.addRow(self.m_contour)
+        self.rows["m_contour"] = (None, self.m_contour, ("mono",))
+        row("m_smooth", "Levigatura contorno", self.m_smooth, ("mono",))
+        row("m_level", "Livello di taglio", self.m_level, ("mono",))
+        row("m_margin", "Silicone attorno / parete blocco", self.m_margin, ("mono",))
+        row("m_floor", "Fondo", self.m_floor, ("mono",))
         row("silicone", "Spessore silicone", self.silicone)
         row("top", "Silicone sopra", self.top, ("box",))
         row("wall", "Parete", self.wall)
@@ -101,6 +128,13 @@ class MoldPanel(QWidget):
         self.pin_n.setRange(1, 12)
         self.pin_n.setValue(4)
         self.pin_n.setToolTip("Quanti perni (e relativi fori) mettere lungo il taglio. Ne mette meno se non c'è posto sulle linguette")
+        self.feet = QCheckBox("Piedini per capovolgere")
+        self.feet.setChecked(True)
+        self.feet.setToolTip("Colonnine sul tetto del guscio che finiscono tutte sullo stesso piano: capovolto (per colare le copie "
+                             "nel silicone tagliato) il guscio sta in piedi da solo con l'apertura in bolla")
+        self.foot_gap = _spin(0, 20, 3, 0.5, tip="Di quanto i piedini superano il punto più alto del tetto: lascia spazio al tappo di "
+                                                 "silicone che resta nel foro di colata")
+        self.foot_d = _spin(4, 20, 8, 1, tip="Diametro dei piedini")
         self.res = QComboBox()
         self.res.addItems(list(moldshell.RES))
         self.res.setCurrentText("Normale")
@@ -117,6 +151,9 @@ class MoldPanel(QWidget):
                                        ("pins", "", self.pins, ("shell",)),
                                        ("pin_d", "Ø perni", self.pin_d, ("shell",)),
                                        ("pin_n", "N. perni", self.pin_n, ("shell",)),
+                                       ("feet", "", self.feet, ("shell",)),
+                                       ("foot_gap", "Piedini oltre il tetto", self.foot_gap, ("shell",)),
+                                       ("foot_d", "Ø piedini", self.foot_d, ("shell",)),
                                        ("res", "Risoluzione", self.res, ("shell",))):
             if label:
                 fa.addRow(label, wd)
@@ -161,7 +198,9 @@ class MoldPanel(QWidget):
         return dict(kind=self.kind, silicone=self.silicone, top=self.top, wall=self.wall, smooth=self.smooth, axis=self.axis,
                     spout=self.spout, clear=self.clear, base=self.base, groove=self.groove, margin=self.margin, pocket=self.pocket,
                     seam_w=self.seam_w, seam_t=self.seam_t, vents=self.vents, pins=self.pins, pin_d=self.pin_d,
-                    pin_n=self.pin_n, res=self.res, adv=self.adv)
+                    pin_n=self.pin_n, res=self.res, adv=self.adv, feet=self.feet, foot_gap=self.foot_gap, foot_d=self.foot_d, m_level=self.m_level,
+                    m_margin=self.m_margin, m_floor=self.m_floor, m_contour=self.m_contour, m_smooth=self.m_smooth,
+                    m_inverse=self.m_inverse, m_wall=self.m_wall, m_top=self.m_top)
 
     def save_settings(self):
         st = app_settings()
@@ -194,12 +233,21 @@ class MoldPanel(QWidget):
     def _is_shell(self):
         return self.kind.currentIndex() == 0
 
+    def _is_mono(self):
+        return self.kind.currentIndex() == 2
+
     def _kind_changed(self, _):
-        k = "shell" if self._is_shell() else "box"
+        k = "shell" if self._is_shell() else "mono" if self._is_mono() else "box"
         self.txt.setText(
+            "Seleziona il modello e genera: ottieni una <b>scatola aperta</b> con dentro il <b>positivo estruso</b> del pezzo (la metà "
+            "rivolta verso l'alto, fino al piano di taglio, senza sottosquadri), appoggiato con la faccia piatta sul fondo. Cola la gomma siliconica "
+            "attorno: il suo stampo monovalve avrà la cavità senza sottosquadri. Con «Inverso» ottieni invece il negativo stampato, "
+            "per colare direttamente il materiale finale." if k == "mono" else
             "Seleziona il modello da clonare e genera: ottieni una <b>base</b> con scanalatura e un <b>guscio</b> che segue la forma "
             "del modello, diviso in due metà con flangia e perni, con foro di colata e sfiati. Incolla il modello al centro della "
-            "base, chiudi le metà (mollette o elastici), cola dall'alto." if k == "shell" else
+            "base, chiudi le metà (mollette o elastici), cola dall'alto. Indurito il silicone, apri il guscio, taglia il silicone "
+            "col bisturi (lontano dalla giuntura) ed estrai il modello; poi rimetti il silicone nel guscio e capovolgilo sui "
+            "piedini per colare le copie." if k == "shell" else
             "Seleziona il modello da clonare e genera: ottieni una <b>base</b> con scanalatura e una <b>scatola</b> rettangolare che "
             "si incastra nella base. Incolla il modello al centro, inserisci la scatola, cola il silicone dall'alto.")
         for lab, wd, kinds in self.rows.values():
@@ -222,13 +270,19 @@ class MoldPanel(QWidget):
         master = trimesh.util.concatenate([o.world_mesh().copy() for o in objs])
         name = objs[0].name if len(objs) == 1 else "stampo"
         try:
-            if self._is_shell():
+            if self._is_mono():
+                mp = moldmono.MonoParams(margin=self.m_margin.value(), floor=self.m_floor.value(), level=self.m_level.value(), contour=self.m_contour.isChecked(), smooth=self.m_smooth.value(),
+                                         inverse=self.m_inverse.isChecked(), wall=self.m_wall.value(), top=self.m_top.value())
+                res = w.run_busy("Genero lo stampo monovalve…", lambda: moldmono.build(master, mp))
+                parts = [("monovalve", res["box"])]
+            elif self._is_shell():
                 sp = moldshell.ShellParams(
                     silicone=self.silicone.value(), smooth=self.smooth.value(), wall=self.wall.value(),
                     clearance=self.clear.value(), base=self.base.value(), groove=self.groove.value(),
                     margin=self.margin.value(), pocket=self.pocket.value(), seam_w=self.seam_w.value(), seam_t=self.seam_t.value(), spout=self.spout.value(),
                     vents=self.vents.isChecked(), split_axis=self.axis.currentText(), pins=self.pins.isChecked(),
-                    pin_d=self.pin_d.value(), pin_n=self.pin_n.value(), res=self.res.currentText())
+                    pin_d=self.pin_d.value(), pin_n=self.pin_n.value(), res=self.res.currentText(),
+                    feet=self.feet.isChecked(), foot_gap=self.foot_gap.value(), foot_d=self.foot_d.value())
                 res = w.run_busy("Genero il guscio sagomato…", lambda: moldshell.build(master, sp))
                 parts = [("base", res["base"])] + [(f"guscio {k}", m) for k, m in enumerate(res["shells"], 1)]
             else:
@@ -257,6 +311,15 @@ class MoldPanel(QWidget):
         mach = w.machine
         too_big = [o.name for o in placed if not _fits_alone(np.ptp(o.bounds(), axis=0), mach)]
         out = [o.name for o in placed if not o.fits(mach)]
+        if self._is_mono():
+            ml = info["ml"]
+            what = "Silicone necessario" if info.get("positive") else "Materiale da colare"
+            text = (f"{what} ≈ {ml:.0f} ml · blocco {info['size'][0]:.0f}×{info['size'][1]:.0f}×{info['size'][2]:.0f} mm · "
+                    f"{'pezzo alto' if info.get('positive') else 'sagoma profonda'} {info['depth']:.0f} mm\n"
+                    f"Taglio al {info['cut_pct']:.0f}% dell'altezza (si riproduce il lato rivolto verso l'alto, +Z)")
+            text += "\n" + ("Pezzo troppo grande per il piatto: riduci le pareti o usa una stampante più grande." if too_big else "")
+            self.info.setText(text.rstrip())
+            return w.statusBar().showMessage("Stampo generato", 6000)
         ml = info["silicone_ml"]
         text = f"Silicone necessario ≈ {ml:.0f} ml (con il 10% di scarto: {ml * 1.1:.0f} ml)"
         if self._is_shell():
@@ -265,6 +328,13 @@ class MoldPanel(QWidget):
                      f"{info['shell'][2]:.0f} mm")
             if info.get("pocket", 0) > 0:
                 text += f"\nIncavo al centro della base ({info['pocket']:.1f} mm): appoggia lì il modello originale."
+            if self.feet.isChecked():
+                if info.get("feet", 0) == 0:
+                    text += "\nNessun piedino: il tetto non ha spazio. Riduci il Ø dei piedini."
+                elif info.get("feet_stable") is False:
+                    text += f"\n{info['feet']} piedini, ma l'appoggio è stretto: capovolto potrebbe ribaltarsi, sostienilo."
+                else:
+                    text += f"\n{info['feet']} piedini: capovolto sta in piedi da solo con l'apertura in bolla."
             if self.pins.isChecked() and info["pins"] == 0:
                 text += "\nNessun perno: la flangia non ha spazio. Aumenta la larghezza della flangia o riduci il Ø dei perni."
         else:

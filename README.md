@@ -18,7 +18,7 @@ Fatto con Python, PySide6 e OpenGL. Ispirato al flusso di lavoro di ELEGOO Satel
 - **Supporti automatici** a pilastro, generati per ogni oggetto, con raft forato che si stacca più facilmente dal piatto.
 - **Svuota** i modelli, con fori di drenaggio e di sfiato calcolati per ogni cavità.
 - **Modella**: primitive, booleani, ripara le mesh, testo 3D.
-- **Stampo**: stampo in silicone sagomato attorno al modello, in due metà, con foro di colata e sfiati. **Rullo**: rullo con rilievo da una texture (o da un'immagine) per imprimere motivi nell'argilla.
+- **Stampo**: guscio sagomato attorno al modello, in due metà, con foro di colata e sfiati; flange tagliate a filo del tetto e piedini sul tetto, così capovolto (per colare le copie nel silicone tagliato) sta in piedi da solo con l'apertura in bolla. Anche scatola rettangolare e stampo monovalve a retro piatto. **Rullo**: rullo con rilievo da una texture (o da un'immagine) per imprimere motivi nell'argilla.
 - **Dividi**: taglio con piano (anche inclinato) o a pennello (dipingi la fascia dove tagliare, anteprima dei pezzi), chiusura dei coperchi e connettori (perni, magneti, spinotti).
 - **Consigliere di orientamento**, più piatti, array di oggetti, annulla/ripeti.
 - **Profili resina**: ampia libreria di profili ELEGOO, più i tuoi per stampante.
@@ -177,6 +177,8 @@ su una cartella di progetto (`project.json` + `meshes/*.ply`). Un solo elenco di
 `build_exe.ps1` (serve `pip install pyinstaller`) crea in `dist\`:
 - `DragonSlicer.exe` — l'interfaccia grafica, un solo file (~330 MB, il primo avvio impiega qualche secondo a decomprimersi)
 - `DragonSlicer.exe` (stesso file della GUI) — `DragonSlicer.exe cli <strumento> ...` (stessi comandi di `dragonslicer_cli.py`) e `DragonSlicer.exe mcp` (server MCP su stdio)
+
+**Ad ogni build controlla che l'exe mantenga l'icona** (`assets\dragonslicer.ico`): `build_exe.ps1` si ferma se manca il file e a fine build avvisa se l'icona dell'exe non coincide. Se la barra delle applicazioni mostra quella di default, togli e rimetti il collegamento (cache icone di Windows).
 
 Macchine e preset sono dentro l'exe; i dati che cambiano stanno accanto all'exe: `library\` (copiata al primo avvio), `presets\resins_user.json`,
 `dragonslicer.ini` (impostazioni, anche i supporti salvati) e la cartella di progetto predefinita `dragonslicer_project`. Basta copiare la cartella per spostare tutto.

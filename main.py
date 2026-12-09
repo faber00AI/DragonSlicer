@@ -81,9 +81,13 @@ def main():
     w = MainWindow()
     w.setWindowIcon(icon)
     w.showMaximized()
-    files = [a for a in sys.argv[1:] if os.path.isfile(a) and a.lower().endswith((".dsl", ".3mf"))]
-    if files:                                  # double click on a project: open it once the window is up
-        QTimer.singleShot(300, lambda: w.open_project(os.path.abspath(files[0])))
+    args = [os.path.abspath(a) for a in sys.argv[1:] if os.path.isfile(a)]
+    projects = [a for a in args if a.lower().endswith(".dsl") or a.lower().endswith(".goo.3mf")]
+    models = [a for a in args if a.lower().endswith((".stl", ".obj", ".3mf", ".ply", ".off")) and a not in projects]
+    if projects:                               # double click on a project: open it once the window is up
+        QTimer.singleShot(300, lambda: w.open_project(projects[0]))
+    elif models:                               # .stl/.obj/... opened with DragonSlicer: import them
+        QTimer.singleShot(300, lambda: w.import_paths(models))
     sys.exit(app.exec())
 
 

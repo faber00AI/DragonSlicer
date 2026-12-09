@@ -1,5 +1,7 @@
 """Contoured silicone mold: a shell that hugs the master at a fixed distance (the silicone thickness), split in two
 halves, standing in a groove of a base plate, with a pour spout and air vents on the ceiling of the cavity.
+The seam flange is cut flush with the top of the roof, and optional feet rise from the roof to a common plane parallel to
+the rim: turned upside down (to cast the copies in the cut silicone) the shell stands on its own with the opening level.
 
 Everything is built from distance fields on a voxel grid (scipy EDT + marching cubes), so any mesh works and the
 smoothing is a morphological closing: gaps and dents narrower than 2*smooth are filled, which also avoids undercuts.
@@ -37,6 +39,9 @@ class ShellParams:
     pin_d: float = 2.5
     pin_n: int = 4
     res: str = "Normale"
+    feet: bool = True            # feet on the roof: the shell stands upside down with the opening level
+    foot_gap: float = 3.0        # the feet end this far above the highest point of the roof
+    foot_d: float = 8.0          # foot diameter
 
 
 def _voxelize(master, pitch):
@@ -53,8 +58,12 @@ def _cyl(r, z0, z1, x, y):
 def _mc(field, level, lo, pitch):
     """Closed surface of {field > level} (positive inside); the border of the array must be below `level`."""
     # level nudged off exact lattice values: a field that is exactly `level` on lattice points gives degenerate triangles
-    verts, faces, _, _ = measure.marching_cubes(field, level=level + 0.0023, spacing=(pitch, pitch, pitch))
-    m = trimesh.Trimesh(verts + lo, faces[:, ::-1], process=True)
+    # rarely the ambiguous cases leave a few open edges: then retry with the level nudged a little further
+    for nudge in (0.0023, 0.0171, 0.0413, 0.0789):
+        verts, faces, _, _ = measure.marching_cubes(field, level=level + nudge * pitch / 0.5, spacing=(pitch, pitch, pitch))
+        m = trimesh.Trimesh(verts + lo, faces[:, ::-1], process=True)
+        if m.is_watertight:
+            break
     m.fix_normals()
     return m
 
@@ -74,6 +83,71 @@ def _peaks(H, pitch, radius_mm, min_prominence=2.0):
         out.append((float(rr.mean()), float(cc.mean()), float(H[rr[0], cc[0]]), len(rr)))
     out.sort(key=lambda t: (-t[2], -t[3]))
     return out
+
+
+def _add_feet(region, sd_c, lo, pitch, axis, off, h, z_feet, rf, center, hole_spec, per_half=3):
+    """Adds to `region` (in place) vertical feet from the outer surface of the shell up to z_feet, on both halves, spread
+    as wide as possible but not on the seam, not over the spout/vents and preferring short columns. Returns
+    ([(x, y, z_start)], stable): stable = the centre of the cavity falls inside the support polygon of the feet."""
+    from shapely.geometry import MultiPoint, Point
+    shape = region.shape
+    wall = region > 0
+    has = wall.any(axis=2)
+    if not has.any():
+        return [], None
+    top_idx = shape[2] - 1 - np.argmax(wall[:, :, ::-1], axis=2)
+    topz = np.where(has, lo[2] + top_idx * pitch, np.nan)
+    r = int(np.ceil(rf / pitch))
+    yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+    disk = (xx ** 2 + yy ** 2) * pitch ** 2 <= rf ** 2
+    ok = ndi.binary_erosion(has, disk, border_value=0)          # the whole foot stands on the shell
+    zstart = ndi.minimum_filter(np.where(has, topz, 1e9), footprint=disk) - 1.0
+    X, Y = np.meshgrid(lo[0] + np.arange(shape[0]) * pitch, lo[1] + np.arange(shape[1]) * pitch, indexing="ij")
+    C = X if axis == 0 else Y
+    ok &= np.abs(C - off) >= rf + h + 1.0 + pitch               # each foot belongs to one half, clear of the flange
+    for hr, _z0, hx, hy in hole_spec:
+        ok &= np.hypot(X - hx, Y - hy) >= hr + rf + 3.0
+    length = z_feet - zstart
+    lmax = max(25.0, 0.4 * (z_feet - float(np.nanmin(topz))))
+    d0 = np.hypot(X - center[0], Y - center[1])
+    chosen = []
+    for side in (1, -1):
+        cand = ok & ((C - off) * side > 0)
+        short = cand & (length <= lmax)
+        if short.sum() >= 3:
+            cand = short
+        idx = np.argwhere(cand)
+        if not len(idx):
+            continue
+        P = np.c_[X[cand], Y[cand]]
+        L = length[cand]
+        k = int(np.argmax(d0[cand] - 0.25 * L))                  # far from the centre, without a too long column
+        pick = [k]
+        near = np.hypot(*(P - P[k]).T)
+        span = float(near.max())
+        while len(pick) < per_half:
+            k = int(np.argmax(near - 0.25 * L))
+            if near[k] < max(2 * rf + 6, 0.35 * span):
+                break
+            pick.append(k)
+            near = np.minimum(near, np.hypot(*(P - P[k]).T))
+        for k in pick:
+            i, j = idx[k]
+            chosen.append((float(X[i, j]), float(Y[i, j]), float(zstart[i, j]), int(i), int(j)))
+    zc = lo[2] + np.arange(shape[2], dtype=np.float32) * pitch
+    for x, y, z0, i, j in chosen:
+        i0, i1 = max(0, i - r - 2), min(shape[0], i + r + 3)
+        j0, j1 = max(0, j - r - 2), min(shape[1], j + r + 3)
+        k0 = max(0, int((z0 - lo[2]) / pitch) - 2)
+        dxy = np.hypot(X[i0:i1, j0:j1] - x, Y[i0:i1, j0:j1] - y)[:, :, None].astype(np.float32)
+        zz = zc[None, None, k0:]
+        f = np.minimum(np.minimum(rf - dxy, z_feet - zz), np.minimum(zz - z0, sd_c[i0:i1, j0:j1, k0:]))
+        np.maximum(region[i0:i1, j0:j1, k0:], f, out=region[i0:i1, j0:j1, k0:])
+    stable = None
+    if len(chosen) >= 3:
+        hull = MultiPoint([(c[0], c[1]) for c in chosen]).convex_hull
+        stable = bool(hull.buffer(-2.0).contains(Point(center)))
+    return [c[:3] for c in chosen], stable
 
 
 def build(master, p: ShellParams) -> dict:
@@ -98,7 +172,7 @@ def build(master, p: ShellParams) -> dict:
     solid_small, lat0 = _voxelize(master, pitch)
     npad = int(np.ceil(pad_xy / pitch)) + 2
     zdn = int(np.ceil((p.groove + w + 3) / pitch)) + 2
-    zup = int(np.ceil((g + s + w + 6) / pitch)) + 2
+    zup = int(np.ceil((g + s + w + 6 + (p.foot_gap + 2 if p.feet else 0)) / pitch)) + 2
     sh = solid_small.shape
     shape = (sh[0] + 2 * npad, sh[1] + 2 * npad, sh[2] + zdn + zup)
     lo = lat0 - np.array([npad, npad, zdn]) * pitch
@@ -114,6 +188,7 @@ def build(master, p: ShellParams) -> dict:
     z = (lo[2] + np.arange(shape[2]) * pitch).astype(np.float32)[None, None, :]
     sd_c = (ndi.distance_transform_edt(~cav, sampling=pitch) - ndi.distance_transform_edt(cav, sampling=pitch)).astype(np.float32)
     sd_c = ndi.gaussian_filter(sd_c, 0.7)
+    z_cap = float(lo[2] + np.nonzero(cav.any(axis=(0, 1)))[0].max() * pitch) + w     # top of the roof: nothing goes above it
 
     pocket = None
     if p.pocket > 0:                                       # recess in the base: the master's own shape + play, open at the top
@@ -136,7 +211,7 @@ def build(master, p: ShellParams) -> dict:
     cshape[axis] = shape[axis]
     dplane = np.abs(coord.reshape(cshape) - off)
     h = p.seam_t
-    region = np.maximum(np.minimum(w - sd_c, sd_c), np.minimum(np.minimum(w + p.seam_w - sd_c, sd_c), h - dplane))
+    region = np.maximum(np.minimum(w - sd_c, sd_c), np.minimum(np.minimum(np.minimum(w + p.seam_w - sd_c, sd_c), h - dplane), z_cap - z))
     # pins: the flange stays as thin as asked; where a pin sits, a round boss thickens it just enough to hold the hole
     sites3, boss_h = [], 0.0
     if p.pins:
@@ -176,13 +251,9 @@ def build(master, p: ShellParams) -> dict:
                     dd = np.hypot(Aco[None, :, None] - site[1], Zco[None, None, :] - site[2])
                 else:
                     dd = np.hypot(Aco[:, None, None] - site[0], Zco[None, None, :] - site[2])
-                boss = np.minimum(np.minimum(rb - dd, boss_h - dplane), sd_c)
+                boss = np.minimum(np.minimum(np.minimum(rb - dd, boss_h - dplane), sd_c), z_cap - Zco[None, None, :])
                 np.maximum(region, boss, out=region)
-    f_shell = np.minimum(region, z + p.groove)
-    f_shell[border] = -1
-    shell = _mc(f_shell, 0.0, lo, pitch)
-
-    # ---- spout and vents on the cavity ceiling ----
+    # ---- spout and vents on the cavity ceiling (positions; holes are cut from the mesh below) ----
     cav_up = cav & (z >= 0)
     top_idx = np.where(cav_up.any(axis=2), shape[2] - 1 - np.argmax(cav_up[:, :, ::-1], axis=2), -1)
     H = np.where(top_idx >= 0, z[0, 0][np.clip(top_idx, 0, None)], np.nan)
@@ -190,20 +261,35 @@ def build(master, p: ShellParams) -> dict:
     if not peaks:
         i, j = np.unravel_index(np.nanargmax(H), H.shape)
         peaks = [(float(i), float(j), float(H[i, j]), 1)]
-    holes = []
+    hole_spec = []                                            # (radius, bottom z, x, y)
     pos = lambda r_, c_: (lo[0] + r_ * pitch, lo[1] + c_ * pitch)
     sx, sy = pos(peaks[0][0], peaks[0][1])
     sz = peaks[0][2]
-    top = float(shell.bounds[1][2]) + 1.0                     # holes go through everything: the seam flange can stand above the roof
-    holes.append(_cyl(p.spout / 2, sz - 3, top, sx, sy))
+    hole_spec.append((p.spout / 2, sz - 3, sx, sy))
     n_vents = 0
     if p.vents:
         for r_, c_, hz, _ in peaks[1:8]:
             x, y = pos(r_, c_)
             if np.hypot(x - sx, y - sy) < p.spout / 2 + 6:
                 continue
-            holes.append(_cyl(p.vent_d / 2, hz - 1.5, top, x, y))
+            hole_spec.append((p.vent_d / 2, hz - 1.5, x, y))
             n_vents += 1
+    del cav_up
+
+    # ---- feet: columns from the roof to a plane above it, so the shell stands upside down ----
+    feet, stable = [], None
+    if p.feet:
+        cnt = cav.sum(axis=2).astype(np.float64)
+        gx = lo[0] + np.arange(shape[0]) * pitch
+        gy = lo[1] + np.arange(shape[1]) * pitch
+        center = ((cnt.sum(axis=1) * gx).sum() / cnt.sum(), (cnt.sum(axis=0) * gy).sum() / cnt.sum())
+        feet, stable = _add_feet(region, sd_c, lo, pitch, axis, off, h, z_cap + p.foot_gap, p.foot_d / 2, center, hole_spec)
+
+    f_shell = np.minimum(region, z + p.groove)
+    f_shell[border] = -1
+    shell = _mc(f_shell, 0.0, lo, pitch)
+    top = float(shell.bounds[1][2]) + 1.0                     # holes go through everything
+    holes = [_cyl(r_, z0_, top, x, y) for r_, z0_, x, y in hole_spec]
     shell = md._clean(trimesh.boolean.difference([shell] + holes, engine=md.ENGINE)) or shell
 
     # ---- split in two ----
@@ -228,7 +314,7 @@ def build(master, p: ShellParams) -> dict:
 
     vox = pitch ** 3 / 1000.0
     sil = float((cav & (z >= 0)).sum() - (solid & (z >= 0)).sum()) * vox
-    info = dict(seam_t=p.seam_t, boss_h=boss_h, pocket=p.pocket, silicone_ml=sil, master_ml=float(solid.sum()) * vox, vents=n_vents, pins=pins, pitch=pitch,
+    info = dict(feet=len(feet), feet_stable=stable, seam_t=p.seam_t, boss_h=boss_h, pocket=p.pocket, silicone_ml=sil, master_ml=float(solid.sum()) * vox, vents=n_vents, pins=pins, pitch=pitch,
                 spout_at=(float(sx), float(sy), float(sz)), parts=len(shells),
                 shell=tuple(float(v) for v in shell.extents), base=tuple(float(v) for v in base.extents))
     return dict(base=base, shells=shells, info=info)

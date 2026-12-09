@@ -258,7 +258,8 @@ class MainWindow(QMainWindow):
     # ---------------- UI construction ----------------
     def _menus(self):
         m = self.menuBar().addMenu("File")
-        for text, fn, key in (("Apri progetto…", self.open_project, "Ctrl+Shift+O"),
+        for text, fn, key in (("Nuovo progetto", self.new_project, "Ctrl+N"),
+                              ("Apri progetto…", self.open_project, "Ctrl+Shift+O"),
                               ("Salva progetto", self.save_project, "Ctrl+S"),
                               ("Salva progetto con nome…", lambda: self.save_project(ask=True), "Ctrl+Shift+S"),
                               ("Importa modello…", self.import_model, "Ctrl+O"),
@@ -301,8 +302,8 @@ class MainWindow(QMainWindow):
             fileassoc.register()
         except Exception as e:
             return QMessageBox.warning(self, "Associazione file", f"Non sono riuscito a registrare i file .dsl: {e}")
-        QMessageBox.information(self, "Associazione file", "Fatto: i file .dsl ora hanno la loro icona e con un doppio click si aprono "
-                                "in DragonSlicer.\nSe l'icona non cambia subito, riavvia Esplora risorse o attendi qualche istante.\n"
+        QMessageBox.information(self, "Associazione file", "Fatto: i file .dsl ora hanno la loro icona e, come i file .stl e .obj, con un doppio click si aprono "
+                                "in DragonSlicer.\nSe Windows continua ad aprire .stl/.obj con un altro programma: tasto destro > Apri con > Scegli sempre.\nSe l'icona non cambia subito, riavvia Esplora risorse o attendi qualche istante.\n"
                                 "Se sposti il programma in un'altra cartella, ripeti questa operazione.")
 
     def check_updates(self, manual):
@@ -358,7 +359,7 @@ class MainWindow(QMainWindow):
         w.setMaximumWidth(520)
         outer = QVBoxLayout(w)
         bar = QHBoxLayout()
-        for text, fn in (("Apri progetto", self.open_project), ("Salva progetto", self.save_project)):
+        for text, fn in (("Nuovo", self.new_project), ("Apri progetto", self.open_project), ("Salva progetto", self.save_project)):
             btn = QPushButton(text)
             btn.clicked.connect(lambda _=False, f=fn: f())
             bar.addWidget(btn)
@@ -1089,24 +1090,47 @@ class MainWindow(QMainWindow):
             return any(pl["scene"].objects for pl in self.plates)          # never saved: only an empty scene is "clean"
         return self._state_sig() != self._clean_sig
 
+    def _confirm_discard(self, action="chiudere"):
+        """True if it is fine to drop the current scene (nothing unsaved, saved now, or discarded on purpose)."""
+        if self._thread is not None or not self._has_unsaved():
+            return True
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Modifiche non salvate")
+        box.setText("Ci sono modifiche non salvate al progetto.")
+        box.setInformativeText(f"Vuoi salvarle prima di {action}?")
+        b_save = box.addButton("Salva", QMessageBox.AcceptRole)
+        b_drop = box.addButton("Non salvare", QMessageBox.DestructiveRole)
+        box.addButton("Annulla", QMessageBox.RejectRole)
+        box.setDefaultButton(b_save)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is b_save:
+            return bool(self.save_project())
+        return clicked is b_drop
+
+    def new_project(self):
+        """Empty scene, one empty plate, no project file (resin / support settings are kept)."""
+        if not self._confirm_discard("creare un nuovo progetto"):
+            return False
+        self.plates = [dict(name="Piatto 1", scene=Scene(), undo=[], info="")]
+        self.plate_bar.blockSignals(True)
+        while self.plate_bar.count():
+            self.plate_bar.removeTab(0)
+        self.plate_bar.addTab("Piatto 1")
+        self.plate_bar.blockSignals(False)
+        self.plate_i = 0
+        self._show_plate(0)
+        self.viewer.view_fit()
+        self.project_file = None
+        self.setWindowTitle("DragonSlicer")
+        self._mark_clean()
+        self.statusBar().showMessage("Nuovo progetto", 4000)
+        return True
+
     def closeEvent(self, e):
-        if self._thread is None and self._has_unsaved():
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Warning)
-            box.setWindowTitle("Modifiche non salvate")
-            box.setText("Ci sono modifiche non salvate al progetto.")
-            box.setInformativeText("Vuoi salvarle prima di chiudere?")
-            b_save = box.addButton("Salva", QMessageBox.AcceptRole)
-            b_drop = box.addButton("Chiudi senza salvare", QMessageBox.DestructiveRole)
-            box.addButton("Annulla", QMessageBox.RejectRole)
-            box.setDefaultButton(b_save)
-            box.exec()
-            clicked = box.clickedButton()
-            if clicked is b_save:
-                if not self.save_project():
-                    return e.ignore()
-            elif clicked is not b_drop:
-                return e.ignore()
+        if not self._confirm_discard():
+            return e.ignore()
         super().closeEvent(e)
 
     def import_model(self):
