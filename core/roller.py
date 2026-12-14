@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 
@@ -15,7 +16,7 @@ import trimesh
 from scipy import ndimage as ndi
 
 from . import modeling as md
-from .machine import APP
+from .machine import APP, ROOT
 
 USER = APP / "presets" / "roller_patterns.json"
 
@@ -167,8 +168,73 @@ def _grass(n):
         hgt = np.maximum(hgt, (cov * (level * (0.6 + 0.4 * (1 - t))[:, None])).astype(np.float32))
     return hgt
 
+# ---------------------------------------------------------------- SVG patterns
+SVG_DIR = ROOT / "assets" / "roller_patterns"           # seamless tiles made by tools/make_roller_svgs.py
+
+
+def _svg_attr(text, name, default):
+    m = re.search(rf'<svg\b[^>]*\b{name}="([^"]*)"', text)
+    try:
+        return float(m.group(1)) if m else default
+    except ValueError:
+        return default
+
+
+def svg_info(data: bytes) -> dict:
+    """Hints stored in the root of a pattern SVG: suggested repeats around / along and detail (None when missing)."""
+    t = data.decode("utf-8", "replace")
+    return {k: (int(v) if v is not None else None) for k, v in
+            (("ru", _svg_attr(t, "data-ru", None)), ("rv", _svg_attr(t, "data-rv", None)), ("detail", _svg_attr(t, "data-detail", None)))}
+
+
+def svg_tile(data: bytes, n=384):
+    """Grey-scale float tile [0, 1] from SVG bytes (white = relief). The root attributes data-bevel / data-grain
+    (fractions of the tile) round the edges of the raised shapes and add a fine seamless grain."""
+    from PySide6.QtCore import QByteArray
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtSvg import QSvgRenderer
+    r = QSvgRenderer(QByteArray(data))
+    if not r.isValid():
+        raise ValueError("SVG non valido")
+    vb = r.viewBoxF()
+    aspect = vb.height() / vb.width() if vb.width() > 0 and vb.height() > 0 else 1.0
+    w, h = n, max(8, int(round(n * aspect)))
+    im = QImage(w, h, QImage.Format_Grayscale8)
+    im.fill(0)
+    p = QPainter(im)
+    p.setRenderHint(QPainter.Antialiasing)
+    r.render(p)
+    p.end()
+    a = np.frombuffer(im.constBits(), np.uint8, im.bytesPerLine() * h).reshape(h, -1)[:, :w].astype(np.float32) / 255.0
+    t = data.decode("utf-8", "replace")
+    bevel, grain = _svg_attr(t, "data-bevel", 0.0), _svg_attr(t, "data-grain", 0.0)
+    if bevel > 0:                                         # distance to the nearest gap, measured on the wrapped tile
+        dist = ndi.distance_transform_edt(np.tile(a > 0.06, (3, 3)))[h:2 * h, w:2 * w]
+        a = a * (0.3 + 0.7 * _smooth(dist, 0.0, max(bevel * n, 1.0)))
+    if grain > 0 and w == h:
+        a = a * (1 - grain + grain * _fbm(n, 1.1, 77))
+    return np.clip(ndi.gaussian_filter(a, 0.6, mode="wrap"), 0, 1).astype(np.float32)
+
+
+SVG_BUILTIN = {"Selciato": "selciato", "Lastricato": "lastricato", "Muro a secco": "muro_secco",
+               "Pietra a spacco": "pietra_spacco", "Lastre e ghiaia": "lastre_ghiaia"}
+
+
+def _svg_builtin(name):
+    data = (SVG_DIR / f"{SVG_BUILTIN[name]}.svg").read_bytes()
+    return lambda n: svg_tile(data, max(n, 384))
+
+
+def builtin_hint(name) -> dict:
+    """Suggested repeats / detail for a built-in pattern ({} when it has none)."""
+    if name in SVG_BUILTIN:
+        return svg_info((SVG_DIR / f"{SVG_BUILTIN[name]}.svg").read_bytes())
+    return {}
+
+
 BUILTIN = {"Punti": _dots, "Rombi": _diamonds, "Righe": _stripes, "Onde": _waves, "Anelli": _rings,
-           "Mattoni": _bricks, "Scacchi": _checker, "Pietre": _stones, "Lava": _lava, "Erba": _grass}
+           "Mattoni": _bricks, "Scacchi": _checker, "Pietre": _stones, "Lava": _lava, "Erba": _grass,
+           **{k: (lambda k: lambda n: _svg_builtin(k)(n))(k) for k in SVG_BUILTIN}}
 
 
 def builtin_tile(name, n=128):

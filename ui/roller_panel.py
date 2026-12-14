@@ -12,7 +12,7 @@ from .appsettings import app_settings
 
 GREEN = ("QPushButton{background:#16a34a;color:white;font-size:14px;font-weight:bold;border-radius:6px}"
          "QPushButton:hover{background:#22c55e}QPushButton:disabled{background:#3a3f47;color:#888}")
-DETAIL = {"Basso": 24, "Medio": 40, "Alto": 64}
+DETAIL = {"Basso": 24, "Medio": 40, "Alto": 64, "Molto alto": 128}
 IMAGE = "— immagine caricata —"
 
 
@@ -50,7 +50,7 @@ class RollerPanel(QWidget):
         self.src.setCurrentText("Rombi")
         v.addWidget(self.src)
         self.b_img = QPushButton("Carica immagine…")
-        self.b_img.setToolTip("PNG o JPG in scala di grigi: il bianco diventa rilievo. Per un risultato senza giunzioni usa un "
+        self.b_img.setToolTip("PNG, JPG o SVG in scala di grigi: il bianco diventa rilievo. Per un risultato senza giunzioni usa un "
                               "disegno ripetibile oppure attiva «Rendi ripetibile»")
         self.b_img.clicked.connect(self.load_image)
         v.addWidget(self.b_img)
@@ -189,7 +189,17 @@ class RollerPanel(QWidget):
             return
         if name in rl.BUILTIN:
             self._raw = rl.builtin_tile(name)
+            self._apply_hint(rl.builtin_hint(name))
         self._preview()
+
+    def _apply_hint(self, h):
+        """Pietre disegnate (SVG): ripetizioni e dettaglio adatti, perché ogni ripetizione contiene molte pietre."""
+        if h.get("ru"):
+            self.ru.setValue(h["ru"])
+        if h.get("rv"):
+            self.rv.setValue(h["rv"])
+        if h.get("detail"):
+            self.detail.setCurrentText(next((k for k, v in DETAIL.items() if v >= h["detail"]), list(DETAIL)[-1]))
 
     def _tile(self):
         return rl.prepare(self._raw, self.invert.isChecked(), self.thr.value(), self.mirror.isChecked())
@@ -212,12 +222,17 @@ class RollerPanel(QWidget):
         self.preview.setPixmap(QPixmap.fromImage(qi).scaled(128, 128, Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     def load_image(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Immagine del pattern", "", "Immagini (*.png *.jpg *.jpeg *.bmp);;Tutti (*)")
+        path, _ = QFileDialog.getOpenFileName(self, "Immagine del pattern", "", "Immagini (*.png *.jpg *.jpeg *.bmp *.svg);;Tutti (*)")
         if not path:
             return
         try:
             with open(path, "rb") as fh:
-                self._raw = rl.image_tile(fh.read())
+                data = fh.read()
+            if path.lower().endswith(".svg"):
+                self._raw = rl.svg_tile(data)
+                self._apply_hint(rl.svg_info(data))
+            else:
+                self._raw = rl.image_tile(data)
         except Exception as e:
             return self._fail(f"Immagine non leggibile: {e}")
         self._loading = True
